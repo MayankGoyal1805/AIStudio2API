@@ -3100,7 +3100,9 @@ delta 联合类型为 `text_delta{text}`、`citations_delta{citation}`、`thinki
 - `response_format` 中的图片比例、尺寸与背景优先于 `generation_config.image_config`；带 `response_format` 时不使用 `response_mime_type`；`response_modalities` 中的其他取值返回 `400 INVALID_ARGUMENT`
 - `speech_config` 的 `language` 不发送上游，多说话人 `mode` 为 `verbatim` 或 `conversational`；`speech_metadata` 保留说话人与风格
 - `google_search.search_types` 取 `web_search`、`enterprise_web_search`、`image_search`，省略时为 web search；`google_maps` 的坐标写入检索位置；`computer_use.environment` 省略时为 `browser`；`mcp_server` 与 `file_search` 存在时响应带服务端工具步骤；`retrieval` 不发送上游；`tool_choice:"any"` 要求调用函数，`allowed_tools.tools` 限定可调用的函数
-- `transcription_config` 的 `timestamp_granularities` 含 `word` 时输出逐词时间，`diarization_mode:"speaker"` 输出说话人，`mode:"smart"` 或 `{type:"smart"}` 使用智能转录；转录文本的 `model_output` 内容带 `annotations`
+- `transcription_config.mode` 支持 `"verbatim"`、`"smart"`、`{type:"verbatim",diarization_mode?,timestamp_granularities?}` 和 `{type:"smart"}`。在 verbatim 模式下，`diarization_mode:"speaker"` 输出说话人，`timestamp_granularities:["word"]` 输出逐词时间。为兼容旧客户端，省略嵌套字段时回退到已弃用的顶层字段；显式设置 `timestamp_granularities:[]` 会关闭逐词时间。缺少或未知的对象 `type` 返回 `400 INVALID_ARGUMENT`。
+- smart 模式与 `diarization_mode`、`timestamp_granularities` 互斥，AI Studio 后端目前只支持无预置 `source_text` 的 smart 转录。`custom_vocabulary` 与说话人区分和逐词时间戳互斥。
+- 转录文本的 `model_output` 内容带 `annotations`。只有说话人信息时，每段输出一条 `word_info`，包含 `speaker`、`text`、UTF-8 字节位置 `start_index` 和不含结束字节的 `end_index`，省略 `start_offset` 和 `end_offset`。
 - `service_tier`、`labels` 与 Gemini GenerateContent 的 `serviceTier`、`labels` 相同；`cached_content` 引用显式缓存，缓存不存在或已过期时返回 `404 NOT_FOUND`
 - MCP 调用输出为 `{type:"mcp_server_tool_call",id,name,server_name,arguments}`，结果为 `{type:"mcp_server_tool_result",call_id,result}`，`result` 为 MCP 内容项数组 `[{type:"text",text}|{type:"image"|"audio",data,mime_type}]`
 - interaction 默认保存；`previous_interaction_id` 重建前序内容，指向同一 agent 的后台任务时改为以上游 interaction 续接（见[后台 Interaction 任务](#后台-interaction-任务)），`store:false` 仅返回本次响应，不能检索或续接；interaction 与 Responses 响应共用最多 256 个保存节点，超出时淘汰最早的节点，服务重启后保留
@@ -3138,7 +3140,7 @@ delta 联合类型为 `text_delta{text}`、`citations_delta{citation}`、`thinki
 - 上游给出模态细分时另有 `input_tokens_by_modality`、`cached_tokens_by_modality`、`output_tokens_by_modality`、`tool_use_tokens_by_modality`，元素为 `{modality,tokens}`，`modality` 为小写模态名
 - 使用 Google Search 或 Google Maps 时 `grounding_tool_count` 按 `{type:"google_search"|"google_maps",count}` 给出调用次数
 
-SSE 使用相同的事件名与 JSON `event_type`：`interaction.created` → `step.start` → `step.delta` → `step.stop` → `interaction.completed`。
+SSE 使用相同的事件名与 JSON `event_type`：`interaction.created` → `step.start` → `step.delta` → `step.stop` → `interaction.completed`。结束帧为 `event: done\ndata: [DONE]\n\n`，用于完成、SSE `error` 事件之后以及 GET 流式重放的结尾。
 
 - `background:true` 的流式与后台生成写入事件记录，每个事件带从 1 递增的 `event_id`；客户端断开后生成继续，`GET` 带 `stream=true` 与 `last_event_id` 从下一个事件继续读取
 - 步骤以 `index` 对应；引用在其所在文本之后以 `{type:"text_annotation_delta",annotations}` 增量输出，音频增量为 `{type:"audio",data,mime_type,sample_rate,channels}`
@@ -3558,7 +3560,7 @@ File 为 `{name:"files/<id>",displayName,mimeType,sizeBytes,createTime,updateTim
 
 `GET /v1beta/files/{id}` 返回 File，`DELETE /v1beta/files/{id}` 返回 `{}`，未知文件返回 404 `NOT_FOUND`。`GET /v1beta/files` 按创建时间从新到旧返回 `{files,nextPageToken?}`，`pageSize` 默认 10、最大 100，`pageToken` 取上一页的 `nextPageToken`。Gemini 文件与 `/v1/files` 共用存储、512 MiB 上限与 Drive 账户绑定。
 
-元数据的 `file.name` 指定文件 ID，形如 `files/<id>`，`<id>` 为 1–40 个小写字母、数字或 `-`，首尾不能为 `-`；格式无效返回 `400 INVALID_ARGUMENT`。ID 已属于另一个文件时，multipart 上传与可续传上传的完成请求返回 `409 ALREADY_EXISTS`，消息为 `<id> already exists.`，可续传上传的开始请求照常返回上传地址。未指定时由服务分配 ID，分配的 ID 长于 40 个字符。指定的 ID 用于读取、下载、删除与 `fileData.fileUri`。
+元数据的 `file.name` 指定文件 ID，形如 `files/<id>`，`<id>` 为 1–40 个小写字母、数字或 `-`，首尾不能为 `-`；格式无效返回 `400 INVALID_ARGUMENT`。ID 已属于另一个文件时，multipart 上传与可续传上传的完成请求返回 `409 ALREADY_EXISTS`，消息为 `<id> already exists.`，可续传上传的开始请求照常返回上传地址。未指定时由服务分配 26 位小写字母与数字的短 ID（不超过 40 个字符），同时兼容旧版超过 40 个字符的编码 ID。指定的 ID 用于读取、下载、删除与 `fileData.fileUri`。
 
 `POST /v1/audio/transcriptions` multipart 字段：
 

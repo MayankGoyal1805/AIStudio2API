@@ -152,6 +152,7 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 		}
 		if request.Background && shouldWriteRequestError(r, err) {
 			_ = writeSSE(request.stream, "error", officialOrder("interactions", interactionErrorEvent(err, "1")))
+			_ = writeInteractionDone(request.stream)
 		}
 		return
 	}

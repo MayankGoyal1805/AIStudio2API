@@ -197,27 +197,59 @@ type interactionTool struct {
 type interactionTranscriptionConfig struct {
 	AdaptationPhrases      []string        `json:"adaptation_phrases"`
 	CustomVocabulary       []string        `json:"custom_vocabulary"`
-	DiarizationMode        string          `json:"diarization_mode"`
+	DiarizationMode        *string         `json:"diarization_mode"`
 	LanguageCodes          []string        `json:"language_codes"`
 	LanguageHints          []string        `json:"language_hints"`
 	Mode                   json.RawMessage `json:"mode"`
 	TimestampGranularities []string        `json:"timestamp_granularities"`
 }
 
-// config 返回转录配置，mode 接受 "smart" 或 {"type":"smart"}
+// config 返回转录配置，mode 接受字符串或对象形式（支持其中的 type、diarization_mode 与 timestamp_granularities，未设时回退到顶层旧字段）
 func (config interactionTranscriptionConfig) config() (*aistudio.TranscriptionConfig, error) {
-	mode := ""
+	mode := "verbatim"
+	diarizationMode := config.DiarizationMode
+	timestampGranularities := config.TimestampGranularities
+	var sourceText *string
 	if rawJSONConfigured(config.Mode) && json.Unmarshal(config.Mode, &mode) != nil {
 		var object struct {
-			Type string `json:"type"`
+			Type                   string   `json:"type"`
+			DiarizationMode        *string  `json:"diarization_mode"`
+			TimestampGranularities []string `json:"timestamp_granularities"`
+			SourceText             *string  `json:"source_text"`
 		}
 		if err := json.Unmarshal(config.Mode, &object); err != nil {
 			return nil, fmt.Errorf("transcription_config.mode: %w", err)
 		}
 		mode = object.Type
+		sourceText = object.SourceText
+		if object.DiarizationMode != nil {
+			diarizationMode = object.DiarizationMode
+		}
+		if object.TimestampGranularities != nil {
+			timestampGranularities = object.TimestampGranularities
+		}
+	}
+	if mode != "verbatim" && mode != "smart" {
+		return nil, fmt.Errorf("transcription_config.mode must be verbatim or smart")
+	}
+	if mode == "smart" && (diarizationMode != nil || timestampGranularities != nil) {
+		return nil, fmt.Errorf("smart transcription cannot be combined with diarization_mode or timestamp_granularities")
+	}
+	if sourceText != nil {
+		if mode != "smart" {
+			return nil, fmt.Errorf("transcription_config.mode.source_text requires smart mode")
+		}
+		if *sourceText != "" {
+			return nil, fmt.Errorf("transcription_config.mode.source_text is not supported by the AI Studio backend")
+		}
+	}
+	wordTimestamps := slices.Contains(timestampGranularities, "word")
+	speakerLabels := diarizationMode != nil && *diarizationMode == "speaker"
+	if len(config.CustomVocabulary) > 0 && (wordTimestamps || speakerLabels) {
+		return nil, fmt.Errorf("custom_vocabulary cannot be combined with speaker diarization or word timestamps")
 	}
 	return &aistudio.TranscriptionConfig{
-		WordTimestamps: slices.Contains(config.TimestampGranularities, "word"), SpeakerLabels: config.DiarizationMode == "speaker",
+		WordTimestamps: wordTimestamps, SpeakerLabels: speakerLabels,
 		CustomVocabulary: config.CustomVocabulary, LanguageCodes: config.LanguageCodes, SmartTranscription: mode == "smart",
 		AdaptationPhrases: config.AdaptationPhrases, LanguageHints: config.LanguageHints,
 	}, nil

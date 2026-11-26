@@ -134,10 +134,22 @@ func interactionCallStream[V any](step map[string]V) (map[string]any, map[string
 	return start, map[string]any{"type": "arguments_delta", "arguments": string(arguments)}
 }
 
-// interactionWordInfos 把转录逐词时间投影为 word_info 注释，下标为词在 text 中的字节位置加 offset
+// interactionWordInfos 把转录逐词时间投影为 word_info 注释，下标为词在 text 中的字节位置加 offset；没有逐词时间但带说话人时生成整段注释
 func interactionWordInfos(transcript *aistudio.TranscriptMetadata, text string, offset int) []map[string]any {
 	if transcript == nil {
 		return nil
+	}
+	if len(transcript.Words) == 0 {
+		if transcript.Speaker == "" || text == "" {
+			return nil
+		}
+		return []map[string]any{{
+			"type":        "word_info",
+			"text":        text,
+			"speaker":     transcript.Speaker,
+			"start_index": offset,
+			"end_index":   offset + len(text),
+		}}
 	}
 	annotations := make([]map[string]any, 0, len(transcript.Words))
 	cursor := 0
@@ -502,6 +514,7 @@ func (s *server) streamInteraction(w http.ResponseWriter, r *http.Request, reque
 		SetAccessLogError(r.Context(), err)
 		if shouldWriteRequestError(r, err) {
 			_ = send("error", interactionErrorEvent(err, ""))
+			_ = writeInteractionDone(w)
 		}
 		return err
 	}
@@ -515,8 +528,17 @@ func (s *server) streamInteraction(w http.ResponseWriter, r *http.Request, reque
 	}
 	if err := send("interaction.completed", map[string]any{"interaction": completed}); err != nil {
 		SetAccessLogError(r.Context(), fmt.Errorf("interaction completion: %w", err))
+		return nil
+	}
+	if err := writeInteractionDone(w); err != nil {
+		SetAccessLogError(r.Context(), fmt.Errorf("interaction completion: %w", err))
 	}
 	return nil
+}
+
+// writeInteractionDone 写入 Interactions 流的结束帧
+func writeInteractionDone(w http.ResponseWriter) error {
+	return writeSSEFrame(w, []byte("event: done\ndata: [DONE]\n\n"))
 }
 
 // interactionErrorEvent 返回交互流的 error 事件正文，eventID 非空时带 event_id

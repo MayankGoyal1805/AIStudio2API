@@ -93,9 +93,11 @@ func resolveGeminiFileNames(ctx context.Context, service aistudio.Service, conte
 					return err
 				}
 			}
-			_, name, _ := strings.Cut(file.ID, "/files/")
-			if driveID, found := ids[name]; found {
-				file.ID = driveID
+			if parsed, err := url.Parse(file.ID); err == nil {
+				_, name, _ := strings.Cut(parsed.Path, "/files/")
+				if driveID, found := ids[name]; found {
+					file.ID = driveID
+				}
 			}
 		}
 	}
@@ -171,7 +173,7 @@ func geminiFileID(driveID string) string {
 	return strings.ToLower(geminiFileNames.EncodeToString([]byte(driveID)))
 }
 
-// geminiDriveID 解析本服务签发的 Files API 资源 ID 或 files/ 资源名，签发的 ID 长于客户端可指定的文件 ID
+// geminiDriveID 解析旧版或非别名形式签发的 Files API 资源 ID（长于 40 个字符的 Base32 Drive ID）
 func geminiDriveID(name string) (string, bool) {
 	name = strings.TrimPrefix(name, "files/")
 	if geminiFileAliasPattern.MatchString(name) {
@@ -199,7 +201,7 @@ func geminiUploadedFileID(uri string) (string, bool) {
 	return geminiDriveID(name)
 }
 
-// geminiPublicFileID 返回文件的公开 ID：客户端指定的 ID 或由 Drive 文件 ID 编码的 ID
+// geminiPublicFileID 返回文件的公开 ID：指定或自动分配的短别名，或旧版由 Drive 文件 ID 编码的 ID
 func geminiPublicFileID(metadata aistudio.FileMetadata) string {
 	return cmp.Or(metadata.Alias, geminiFileID(metadata.ID))
 }
@@ -463,8 +465,11 @@ func checkGeminiFileAlias(w http.ResponseWriter, metadata geminiFileMetadata) (s
 	return alias, true
 }
 
-// uploadGeminiFile 上传文件内容并返回文件元数据，未声明具体类型时按内容识别，alias 为客户端指定的文件 ID
+// uploadGeminiFile 上传文件内容并返回文件元数据，未声明具体类型时按内容识别，alias 为空时自动生成 26 位小写字母与数字的短 ID
 func uploadGeminiFile(ctx context.Context, service aistudio.FileService, alias string, name string, mimeType string, content io.Reader) (aistudio.FileMetadata, error) {
+	if alias == "" {
+		alias = strings.ToLower(rand.Text())
+	}
 	mediaType, stream, err := multipartStreamMIME(content, mimeType, name)
 	if err != nil {
 		var maxBytes *http.MaxBytesError
