@@ -243,6 +243,9 @@ func replayInteraction(w http.ResponseWriter, r *http.Request, object json.RawMe
 			return
 		}
 	}
+	if err := writeInteractionDone(w); err != nil {
+		SetAccessLogError(r.Context(), err)
+	}
 }
 
 func writeInteractionNotFound(w http.ResponseWriter, id string) {

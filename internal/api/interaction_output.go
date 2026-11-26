@@ -591,6 +591,7 @@ func (s *server) streamInteractionEvents(w http.ResponseWriter, r *http.Request,
 		SetAccessLogError(r.Context(), err)
 		if shouldWriteRequestError(r, err) {
 			_ = send("error", interactionErrorEvent(err, ""))
+			_ = writeInteractionDone(w)
 		}
 		return err
 	}
@@ -604,10 +605,20 @@ func (s *server) streamInteractionEvents(w http.ResponseWriter, r *http.Request,
 	}
 	if err := send("interaction.completed", map[string]any{"interaction": completed}); err != nil {
 		SetAccessLogError(r.Context(), fmt.Errorf("interaction completion: %w", err))
+		return nil
+	}
+	if err := writeInteractionDone(w); err != nil {
+		SetAccessLogError(r.Context(), fmt.Errorf("interaction completion: %w", err))
 	}
 	return nil
 }
 
+// writeInteractionDone 写入 Interactions 流的结束帧
+func writeInteractionDone(w http.ResponseWriter) error {
+	return writeSSEFrame(w, []byte("event: done\ndata: [DONE]\n\n"))
+}
+
+// interactionErrorEvent 返回交互流的 error 事件正文，eventID 非空时带 event_id
 func interactionErrorEvent(err error, eventID string) map[string]any {
 	event := map[string]any{"event_type": "error", "error": map[string]any{"code": geminiErrorStatus(err), "message": publicReason(err)}}
 	if eventID != "" {
