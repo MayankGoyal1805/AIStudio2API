@@ -133,6 +133,7 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 		started := interactionObject(generate, request.PreviousID, created, "in_progress", nil)
 		s.storeInteraction(request, previous, current, generationResult{}, started)
 		if !request.Stream {
+			started["steps"] = []any{}
 			body, _ := json.Marshal(started)
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -220,7 +221,7 @@ func (s *server) endBackgroundInteraction(ctx context.Context, request interacti
 		}
 		object := interactionObject(generate, request.PreviousID, created, stored.Status, nil)
 		if stored.Status == "failed" && failure != nil {
-			object["error"] = interactionError(failure)
+			object["errors"] = []map[string]any{interactionError(failure)}
 		}
 		s.storeInteraction(request, previous, current, generationResult{}, object)
 		eventID := strconv.Itoa(request.stream.frameCount() + 1)

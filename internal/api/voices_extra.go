@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -16,9 +17,7 @@ import (
 // voiceImproveInstruction 是改写声音描述的指令，对应官网 Voice Design 的 Improve my prompt
 const voiceImproveInstruction = "Rewrite this voice description for a text-to-speech voice design model. Keep the character and the language of the description, and make it more specific: timbre and weight, age, gender, pitch, pacing, accent, tone and delivery quirks. Answer with the rewritten description only, as one paragraph.\n\nVoice description:\n"
 
-// voiceReplicaLine 是复刻声音创建完成后的试听台词，与官网复刻视图相同
-const voiceReplicaLine = "Hi there! I am your newly replicated voice ready for text-to-speech."
-
+// newCustomVoiceID 返回一个新的自定义声音 ID
 func newCustomVoiceID() string {
 	random := make([]byte, 8)
 	_, _ = rand.Read(random)
@@ -86,10 +85,9 @@ type replicatedAudio struct {
 	MIMEType string `json:"mime_type"`
 }
 
-// createReplicatedVoice 按 Gemini API CreateVoice 创建 replicated 声音
-// 文本模型听取样本录音写出描述并选出最接近的预置音色，之后按 prompted 流程生成试听并保存
-// 约束：确认录音仅检查存在且非空
-func (s *server) createReplicatedVoice(w http.ResponseWriter, r *http.Request, meta voiceMetadata, raw json.RawMessage) {
+// createReplicatedVoice 按 Gemini API CreateVoice 的 replicated 声音创建声音：文本模型听取样本录音，写出描述并选出最接近的预置音色，之后与 prompted 声音相同
+// 约束：确认录音只检查存在
+func (s *server) createReplicatedVoice(w http.ResponseWriter, r *http.Request, meta voiceMetadata, raw json.RawMessage, store bool) {
 	var replicated struct {
 		SourceAudio  *replicatedAudio `json:"source_audio"`
 		ConsentAudio *replicatedAudio `json:"consent_audio"`
@@ -127,19 +125,39 @@ func (s *server) createReplicatedVoice(w http.ResponseWriter, r *http.Request, m
 		}
 		return
 	}
-	sample, err := s.voiceSample(r.Context(), model.ID, base, description, voiceReplicaLine, meta.LanguageCode)
-	if err != nil {
-		if shouldWriteRequestError(r, err) {
-			writeGeminiRequestError(w, err)
-		}
+	if !store {
+		writeJSON(w, http.StatusOK, voiceObject{Type: "replicated", Model: "models/" + model.ID, Key: encodeVoiceKey(voiceKey{Voice: base, Input: description})})
 		return
 	}
 	voice := newStoredVoice("replicated", description, base, "", model.ID, meta)
-	if err := s.voices.save(voice, sample); err != nil {
+	if err := s.voices.save(voice, nil); err != nil {
 		writeGeminiError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, customVoiceObject(voice, sample))
+	writeJSON(w, http.StatusOK, customVoiceObject(voice, nil))
+}
+
+// voiceKey 是不保存的 replicated 声音交给客户端的复刻密钥内容：生成时使用的预置音色与声音描述
+type voiceKey struct {
+	Voice string `json:"v"`
+	Input string `json:"i"`
+}
+
+// encodeVoiceKey 把复刻结果编码为 voicekey_ 前缀的客户端密钥
+func encodeVoiceKey(key voiceKey) string {
+	encoded, _ := json.Marshal(key)
+	return "voicekey_" + base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+// decodeVoiceKey 解码本服务签发的复刻密钥，不是本服务格式时返回 false
+func decodeVoiceKey(id string) (voiceKey, bool) {
+	var key voiceKey
+	encoded, found := strings.CutPrefix(id, "voicekey_")
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if !found || err != nil || json.Unmarshal(data, &key) != nil || key.Voice == "" || key.Input == "" {
+		return voiceKey{}, false
+	}
+	return key, true
 }
 
 // describeVoiceSample 让文本模型听取录音，返回最接近说话人的预置音色与以英文写成的声音描述
