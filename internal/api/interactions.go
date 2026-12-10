@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,7 +113,7 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 	client := r.Context()
 	ctx, cancel := context.WithCancel(client)
 	defer cancel()
-	failure := &bytes.Buffer{}
+	var backgroundErr error
 	var following sync.WaitGroup
 	if request.Background {
 		var finish func()
@@ -123,7 +122,9 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 		request.stream = newStreamLog()
 		defer following.Wait()
 		defer request.stream.finish()
-		defer s.endBackgroundInteraction(ctx, request, generate, previous, current, created, failure)
+		defer func() {
+			s.endBackgroundInteraction(ctx, request, generate, previous, current, created, backgroundErr)
+		}()
 		started := interactionObject(generate, request.PreviousID, created, "in_progress", nil)
 		s.storeInteraction(request, previous, current, generationResult{}, started)
 		if !request.Stream {
@@ -133,7 +134,6 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Connection", "close")
 			_, _ = w.Write(body)
 			_ = http.NewResponseController(w).Flush()
-			w = discardResponseWriter{header: http.Header{}, body: failure}
 		}
 	}
 	r = r.WithContext(ctx)
@@ -144,15 +144,9 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 		events = stream.channel(ctx)
 	}
 	if err != nil {
-		if shouldWriteRequestError(r, err) {
+		backgroundErr = err
+		if (!request.Background || request.Stream) && shouldWriteRequestError(r, err) {
 			writeGeminiRequestError(w, err)
-		}
-		if request.Background && request.Stream {
-			writeGeminiRequestError(discardResponseWriter{header: http.Header{}, body: failure}, err)
-		}
-		if request.Background && shouldWriteRequestError(r, err) {
-			_ = writeSSE(request.stream, "error", officialOrder("interactions", interactionErrorEvent(err, "1")))
-			_ = writeInteractionDone(request.stream)
 		}
 		return
 	}
@@ -171,9 +165,7 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 		}
-		if err := s.streamInteraction(request.stream, r, request, generate, audioExpected, previous, current, created, events); err != nil {
-			writeGeminiRequestError(discardResponseWriter{header: http.Header{}, body: failure}, err)
-		}
+		backgroundErr = s.streamInteraction(request.stream, r, request, generate, audioExpected, previous, current, created, events)
 		return
 	}
 	if request.Stream {
@@ -207,8 +199,8 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// endBackgroundInteraction 在后台交互结束时把仍为 in_progress 的记录保存为终态：被取消时为 cancelled，其他情况为 failed；带 webhook_config 时发送终态事件，failure 为后台请求失败时写出的 Gemini 错误
-func (s *server) endBackgroundInteraction(ctx context.Context, request interactionRequest, generate aistudio.GenerateRequest, previous responseHistory, current []aistudio.Content, created string, failure *bytes.Buffer) {
+// endBackgroundInteraction 保存仍为 in_progress 的后台交互的终态与错误，带 webhook_config 时发送终态事件
+func (s *server) endBackgroundInteraction(ctx context.Context, request interactionRequest, generate aistudio.GenerateRequest, previous responseHistory, current []aistudio.Content, created string, failure error) {
 	record, ok := s.responseStates.Interaction(generate.ID)
 	if !ok {
 		return
@@ -222,22 +214,25 @@ func (s *server) endBackgroundInteraction(ctx context.Context, request interacti
 		if errors.Is(ctx.Err(), context.Canceled) {
 			stored.Status = "cancelled"
 		}
-		s.storeInteraction(request, previous, current, generationResult{}, interactionObject(generate, request.PreviousID, created, stored.Status, nil))
+		object := interactionObject(generate, request.PreviousID, created, stored.Status, nil)
+		if stored.Status == "failed" && failure != nil {
+			object["error"] = interactionError(failure)
+		}
+		s.storeInteraction(request, previous, current, generationResult{}, object)
+		eventID := strconv.Itoa(request.stream.frameCount() + 1)
+		switch {
+		case stored.Status == "cancelled":
+			event := map[string]any{"event_type": "interaction.completed", "event_id": eventID, "interaction": object}
+			_ = writeSSE(request.stream, "interaction.completed", officialOrder("interactions", event))
+		case failure != nil:
+			_ = writeSSE(request.stream, "error", officialOrder("interactions", interactionErrorEvent(failure, eventID)))
+		}
+		_ = writeInteractionDone(request.stream)
 	}
 	if request.WebhookConfig != nil {
-		sendInteractionWebhook(*request.WebhookConfig, generate.ID, stored.Status, failure.Bytes())
+		sendInteractionWebhook(*request.WebhookConfig, generate.ID, stored.Status, failure)
 	}
 }
-
-// discardResponseWriter 把后台交互在立即返回之后的写出记入 body
-type discardResponseWriter struct {
-	header http.Header
-	body   *bytes.Buffer
-}
-
-func (w discardResponseWriter) Header() http.Header            { return w.header }
-func (w discardResponseWriter) Write(data []byte) (int, error) { return w.body.Write(data) }
-func (w discardResponseWriter) WriteHeader(int)                {}
 
 // convertedImageEvents 将编码不是 mimeType 的图片输出转码为 mimeType
 func convertedImageEvents(ctx context.Context, events <-chan aistudio.Event, mimeType string) <-chan aistudio.Event {

@@ -3152,8 +3152,9 @@ SSE 使用相同的事件名与 JSON `event_type`：`interaction.created` → `s
 
 `GET /v1beta/interactions/{id}` 返回创建时的完整 interaction：
 
+- 后台交互因生成错误进入 `failed` 时，包含 `error:{code,message}`，与流式 `error` 事件一致
 - `include_input=true` 时 `steps` 先列出请求输入，字符串与连续的内容块合并为 `user_input` 步骤
-- `stream=true` 时，`background:true` 创建的 interaction 从其事件记录输出：生成进行中时跟随到 `interaction.completed` 或 `error`，结束后输出完整记录；其他 interaction 按创建流的事件格式重放保存的内容
+- `stream=true` 时，`background:true` 创建的 interaction 从其事件记录输出：生成进行中时跟随到 `interaction.completed` 或 `error`，结束后输出完整记录；取消时完成事件的状态为 `cancelled`，随后发送 `[DONE]`；其他 interaction 按创建流的事件格式重放保存的内容
 - 两种输出的每个事件都带递增的 `event_id`，查询参数 `last_event_id` 从其后的事件继续，不是正整数时返回 `400 INVALID_ARGUMENT`
 
 `POST /v1beta/interactions/{id}/cancel` 返回该 interaction 的终态对象。`DELETE /v1beta/interactions/{id}` 返回 `{}`，之后检索返回 404 `NOT_FOUND`，作为 `previous_interaction_id` 或 Responses 的 `previous_response_id` 返回 400。`/v1` 前缀行为相同。

@@ -69,6 +69,10 @@ func TestInteractionTranscriptionConfigMode(t *testing.T) {
 			wantSpk:  true,
 		},
 		{
+			name: "nested empty timestamp granularities disables legacy timestamps",
+			raw:  `{"timestamp_granularities":["word"],"mode":{"type":"verbatim","timestamp_granularities":[]}}`,
+		},
+		{
 			name:     "nested mode overrides top-level fields",
 			raw:      `{"diarization_mode":"none","timestamp_granularities":[],"mode":{"type":"verbatim","diarization_mode":"speaker","timestamp_granularities":["word"]}}`,
 			wantWord: true,
@@ -371,6 +375,19 @@ func TestInteractionStreamDoneSentinel(t *testing.T) {
 			t.Fatalf("failed to decode started interaction: err=%v body=%s", err, rec.Body.String())
 		}
 
+		statusReq := httptest.NewRequest(http.MethodGet, "/v1beta/interactions/"+started.ID, nil)
+		statusRec := httptest.NewRecorder()
+		handler.ServeHTTP(statusRec, statusReq)
+		var status struct {
+			Status string            `json:"status"`
+			Error  map[string]string `json:"error"`
+		}
+		if err := json.Unmarshal(statusRec.Body.Bytes(), &status); err != nil ||
+			statusRec.Code != http.StatusOK || status.Status != "failed" ||
+			status.Error["code"] != "INTERNAL" || status.Error["message"] != "pre-stream failure" {
+			t.Fatalf("failed interaction status=%d err=%v body=%s", statusRec.Code, err, statusRec.Body.String())
+		}
+
 		followReq := httptest.NewRequest(http.MethodGet, "/v1beta/interactions/"+started.ID+"?stream=true", nil)
 		followRec := httptest.NewRecorder()
 		handler.ServeHTTP(followRec, followReq)
@@ -382,6 +399,58 @@ func TestInteractionStreamDoneSentinel(t *testing.T) {
 			t.Fatalf("background pre-stream error log missing error or [DONE]:\n%s", body)
 		}
 	})
+}
+
+// TestInteractionCancelledReplay 验证取消后重放后台事件时输出终态与 [DONE]。
+func TestInteractionCancelledReplay(t *testing.T) {
+	service := &mockInteractionService{
+		generate: func(ctx context.Context, _ aistudio.GenerateRequest) (<-chan aistudio.Event, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(5 * time.Second):
+				return nil, errors.New("timed out waiting for cancellation")
+			}
+		},
+	}
+	handler := httptest.NewServer(newInteractionCompatHandler(service))
+	defer handler.Close()
+	client := handler.Client()
+	client.Timeout = 5 * time.Second
+	endpoint := handler.URL + "/v1beta/interactions"
+	started, err := client.Post(endpoint, "application/json", strings.NewReader(`{"model":"gemini-3.5-flash-lite","input":"hi","background":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var interaction struct {
+		ID string `json:"id"`
+	}
+	err = json.NewDecoder(started.Body).Decode(&interaction)
+	started.Body.Close()
+	if err != nil || started.StatusCode != http.StatusOK || interaction.ID == "" {
+		t.Fatalf("start status=%d id=%q err=%v", started.StatusCode, interaction.ID, err)
+	}
+	endpoint += "/" + interaction.ID
+	cancelled, err := client.Post(endpoint+"/cancel", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled.Body.Close()
+	if cancelled.StatusCode != http.StatusOK {
+		t.Fatalf("cancel status=%d", cancelled.StatusCode)
+	}
+	replay, err := client.Get(endpoint + "?stream=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Body.Close()
+	body, err := io.ReadAll(replay.Body)
+	if err != nil || replay.StatusCode != http.StatusOK ||
+		!bytes.Contains(body, []byte("event: interaction.completed\n")) ||
+		!bytes.Contains(body, []byte(`"status":"cancelled"`)) ||
+		!bytes.HasSuffix(body, []byte("data: [DONE]\n\n")) {
+		t.Fatalf("replay status=%d err=%v body=%s", replay.StatusCode, err, body)
+	}
 }
 
 // TestGeminiFileUploadAutoShortAlias 验证自动生成短文件 ID（≤40 字符）、解析与旧版编码 ID 兼容

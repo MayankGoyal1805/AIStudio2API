@@ -57,17 +57,11 @@ func (config interactionWebhookConfig) validate(background bool) error {
 	return nil
 }
 
-// sendInteractionWebhook 向每个地址发送交互终态事件，failure 为后台请求写出的 Gemini 错误
-func sendInteractionWebhook(config interactionWebhookConfig, id, status string, failure []byte) {
+// sendInteractionWebhook 向每个地址发送交互终态事件，failure 为后台生成错误
+func sendInteractionWebhook(config interactionWebhookConfig, id, status string, failure error) {
 	event := interactionWebhookEvent{Type: interactionWebhookEvents[status], Version: "v1", Timestamp: time.Now().UTC().Format(time.RFC3339), Data: interactionWebhookData{ID: id}}
-	var written struct {
-		Error struct {
-			Message string `json:"message"`
-			Status  string `json:"status"`
-		} `json:"error"`
-	}
-	if status == "failed" && json.Unmarshal(failure, &written) == nil {
-		event.Data.ErrorCode, event.Data.ErrorMessage = written.Error.Status, written.Error.Message
+	if status == "failed" && failure != nil {
+		event.Data.ErrorCode, event.Data.ErrorMessage = geminiErrorStatus(failure), publicReason(failure)
 	}
 	if rawJSONConfigured(config.UserMetadata) {
 		event.UserMetadata = config.UserMetadata
