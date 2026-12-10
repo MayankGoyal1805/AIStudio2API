@@ -589,7 +589,7 @@ func (s *server) streamInteractionEvents(w http.ResponseWriter, r *http.Request,
 	}
 	if err != nil {
 		SetAccessLogError(r.Context(), err)
-		if shouldWriteRequestError(r, err) {
+		if !request.Background && shouldWriteRequestError(r, err) {
 			_ = send("error", interactionErrorEvent(err, ""))
 			_ = writeInteractionDone(w)
 		}
@@ -620,11 +620,16 @@ func writeInteractionDone(w http.ResponseWriter) error {
 
 // interactionErrorEvent 返回交互流的 error 事件正文，eventID 非空时带 event_id
 func interactionErrorEvent(err error, eventID string) map[string]any {
-	event := map[string]any{"event_type": "error", "error": map[string]any{"code": geminiErrorStatus(err), "message": publicReason(err)}}
+	event := map[string]any{"event_type": "error", "error": interactionError(err)}
 	if eventID != "" {
 		event["event_id"] = eventID
 	}
 	return event
+}
+
+// interactionError 返回交互终态与流式错误共用的错误对象。
+func interactionError(err error) map[string]any {
+	return map[string]any{"code": geminiErrorStatus(err), "message": publicReason(err)}
 }
 
 // interactionOutputSignature 提取函数调用、正文与媒体携带的可回传思考签名，输出为其前的 thought 步骤

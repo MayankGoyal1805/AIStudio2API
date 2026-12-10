@@ -195,7 +195,7 @@ type interactionTool struct {
 type interactionTranscriptionConfig struct {
 	AdaptationPhrases      []string        `json:"adaptation_phrases"`
 	CustomVocabulary       []string        `json:"custom_vocabulary"`
-	DiarizationMode        *string         `json:"diarization_mode"`
+	DiarizationMode        string          `json:"diarization_mode"`
 	LanguageCodes          []string        `json:"language_codes"`
 	LanguageHints          []string        `json:"language_hints"`
 	Mode                   json.RawMessage `json:"mode"`

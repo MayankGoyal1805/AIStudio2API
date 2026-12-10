@@ -162,6 +162,13 @@ func (l *streamLog) WriteHeader(int) {}
 
 func (l *streamLog) Flush() {}
 
+// frameCount 返回已保存的 SSE 帧数。
+func (l *streamLog) frameCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.frames)
+}
+
 func (l *streamLog) Write(frame []byte) (int, error) {
 	l.mu.Lock()
 	l.frames = append(l.frames, bytes.Clone(frame))
