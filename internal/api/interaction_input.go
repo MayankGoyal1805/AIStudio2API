@@ -21,18 +21,20 @@ type interactionRequest struct {
 	// AgentConfig 是 agent 的运行配置，Antigravity 为所用模型与 token 上限，Deep Research 为思考摘要、可视化与协作规划
 	AgentConfig *interactionAgentConfig `json:"agent_config"`
 	// Environment 是 agent 的远程环境配置对象，或已有环境的 ID
-	Environment json.RawMessage            `json:"environment"`
-	Input       json.RawMessage            `json:"input"`
-	System      string                     `json:"system_instruction"`
-	Stream      bool                       `json:"stream"`
-	Background  bool                       `json:"background"`
-	Store       *bool                      `json:"store"`
-	PreviousID  string                     `json:"previous_interaction_id"`
-	Formats     json.RawMessage            `json:"response_format"`
-	MIME        string                     `json:"response_mime_type"`
-	Modalities  []string                   `json:"response_modalities"`
-	Safety      []interactionSafetySetting `json:"safety_settings"`
-	Tools       []interactionTool          `json:"tools"`
+	Environment json.RawMessage `json:"environment"`
+	Input       json.RawMessage `json:"input"`
+	System      string          `json:"system_instruction"`
+	Stream      bool            `json:"stream"`
+	Background  bool            `json:"background"`
+	Store       *bool           `json:"store"`
+	PreviousID  string          `json:"previous_interaction_id"`
+	// ContinuationToken 续接 requires_continuation 的解码；本服务不签发该令牌
+	ContinuationToken string                     `json:"continuation_token"`
+	Formats           json.RawMessage            `json:"response_format"`
+	MIME              string                     `json:"response_mime_type"`
+	Modalities        []string                   `json:"response_modalities"`
+	Safety            []interactionSafetySetting `json:"safety_settings"`
+	Tools             []interactionTool          `json:"tools"`
 	// CachedContent 是显式缓存的资源名
 	CachedContent string            `json:"cached_content"`
 	ServiceTier   string            `json:"service_tier"`
@@ -49,8 +51,10 @@ type interactionRequest struct {
 		ThinkingLevel     string          `json:"thinking_level"`
 		ThinkingSummaries string          `json:"thinking_summaries"`
 		Speech            json.RawMessage `json:"speech_config"`
-		ToolChoice        json.RawMessage `json:"tool_choice"`
-		Image             *struct {
+		// StructuredSpeech 是官方 OpenAPI 中 speech_config 的新名称，取值形状相同
+		StructuredSpeech json.RawMessage `json:"structured_speech_config"`
+		ToolChoice       json.RawMessage `json:"tool_choice"`
+		Image            *struct {
 			AspectRatio string `json:"aspect_ratio"`
 			ImageSize   string `json:"image_size"`
 			Background  string `json:"background"`
@@ -232,9 +236,6 @@ func (config interactionTranscriptionConfig) config() (*aistudio.TranscriptionCo
 	if mode != "verbatim" && mode != "smart" {
 		return nil, fmt.Errorf("transcription_config.mode must be verbatim or smart")
 	}
-	if mode == "smart" && (diarizationMode != nil || timestampGranularities != nil) {
-		return nil, fmt.Errorf("smart transcription cannot be combined with diarization_mode or timestamp_granularities")
-	}
 	if sourceText != nil {
 		if mode != "smart" {
 			return nil, fmt.Errorf("transcription_config.mode.source_text requires smart mode")
@@ -245,8 +246,8 @@ func (config interactionTranscriptionConfig) config() (*aistudio.TranscriptionCo
 	}
 	wordTimestamps := slices.Contains(timestampGranularities, "word")
 	speakerLabels := diarizationMode != nil && *diarizationMode == "speaker"
-	if len(config.CustomVocabulary) > 0 && (wordTimestamps || speakerLabels) {
-		return nil, fmt.Errorf("custom_vocabulary cannot be combined with speaker diarization or word timestamps")
+	if mode == "smart" && (wordTimestamps || speakerLabels) {
+		return nil, fmt.Errorf("smart transcription cannot be combined with speaker diarization or word timestamps")
 	}
 	return &aistudio.TranscriptionConfig{
 		WordTimestamps: wordTimestamps, SpeakerLabels: speakerLabels,
@@ -342,6 +343,9 @@ func interactionList[T any](raw json.RawMessage) ([]T, error) {
 
 // toGenerateRequest 映射模型、结构化输入、生成参数与函数声明
 func (request interactionRequest) toGenerateRequest(id string) (aistudio.GenerateRequest, error) {
+	if request.ContinuationToken != "" {
+		return aistudio.GenerateRequest{}, fmt.Errorf("continuation_token is invalid: this service never returns requires_continuation")
+	}
 	model := request.Model
 	if strings.TrimSpace(model) == "" {
 		model = request.Agent
@@ -380,7 +384,11 @@ func (request interactionRequest) toGenerateRequest(id string) (aistudio.Generat
 			return generate, err
 		}
 	}
-	generate.Config.SpeechConfig, err = interactionSpeech(generation.Speech)
+	speech := generation.Speech
+	if !rawJSONConfigured(speech) {
+		speech = generation.StructuredSpeech
+	}
+	generate.Config.SpeechConfig, err = interactionSpeech(speech)
 	if err != nil {
 		return generate, err
 	}

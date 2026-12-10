@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Mag1cFall/AIStudio2API/internal/aistudio"
 )
@@ -128,6 +130,7 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 		started := interactionObject(generate, request.PreviousID, created, "in_progress", nil)
 		s.storeInteraction(request, previous, current, generationResult{}, started)
 		if !request.Stream {
+			started["steps"] = []any{}
 			body, _ := json.Marshal(started)
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -153,6 +156,7 @@ func (s *server) handleInteraction(w http.ResponseWriter, r *http.Request) {
 	if mimeType := request.imageMIME(); mimeType != "" {
 		events = convertedImageEvents(ctx, events, mimeType)
 	}
+	events = spacedTranscriptEvents(ctx, events)
 	if request.Background {
 		if request.Stream {
 			following.Add(1)
@@ -216,7 +220,7 @@ func (s *server) endBackgroundInteraction(ctx context.Context, request interacti
 		}
 		object := interactionObject(generate, request.PreviousID, created, stored.Status, nil)
 		if stored.Status == "failed" && failure != nil {
-			object["error"] = interactionError(failure)
+			object["errors"] = []map[string]string{interactionError(failure)}
 		}
 		s.storeInteraction(request, previous, current, generationResult{}, object)
 		eventID := strconv.Itoa(request.stream.frameCount() + 1)
@@ -256,6 +260,36 @@ func convertedImageEvents(ctx context.Context, events <-chan aistudio.Event, mim
 		}
 	}()
 	return converted
+}
+
+// unspacedScript 表示字符属于句间不加空格的中日文字或全角标点
+func unspacedScript(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana) || (r >= 0x3000 && r <= 0x303f) || (r >= 0xff00 && r <= 0xffef)
+}
+
+// spacedTranscriptEvents 在相邻转录片段之间补一个空格，使合并后的 text 不把上一句的结尾与下一句粘连
+func spacedTranscriptEvents(ctx context.Context, events <-chan aistudio.Event) <-chan aistudio.Event {
+	spaced := make(chan aistudio.Event)
+	go func() {
+		defer close(spaced)
+		joined := true
+		for event := range events {
+			if event.Kind == aistudio.EventText && event.Transcript != nil && event.Text != "" {
+				first, _ := utf8.DecodeRuneInString(event.Text)
+				if !joined && !unicode.IsSpace(first) && !unspacedScript(first) {
+					event.Text = " " + event.Text
+				}
+				last, _ := utf8.DecodeLastRuneInString(event.Text)
+				joined = unicode.IsSpace(last) || unspacedScript(last)
+			}
+			select {
+			case spaced <- event:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return spaced
 }
 
 // validateInteractionResult 确认模型实际生成音频时已收到可用音频内容

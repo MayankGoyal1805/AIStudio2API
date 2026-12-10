@@ -119,6 +119,11 @@ func (s *server) resolveVoices(ctx context.Context, request aistudio.GenerateReq
 		if !storedVoiceID(id) {
 			return nil
 		}
+		if key, ok := decodeVoiceKey(id); ok {
+			*name, *voice = key.Voice, ""
+			personas[speaker] = key.Input
+			return nil
+		}
 		stored, err := s.voices.get(id)
 		if errors.Is(err, errVoiceNotFound) {
 			*name, *voice = "", id
@@ -185,9 +190,9 @@ func (s *server) resolveVoices(ctx context.Context, request aistudio.GenerateReq
 	return request, nil
 }
 
-// voiceObject 是 Gemini API Voice 资源，base_voice 是生成时使用的预置音色
+// voiceObject 是 Gemini API Voice 资源，prompted 与 sample_audio 只用于 prompted 声音，key 只用于不保存的 replicated 声音
 type voiceObject struct {
-	ID           string          `json:"id"`
+	ID           string          `json:"id,omitempty"`
 	Type         string          `json:"type"`
 	DisplayName  string          `json:"display_name,omitempty"`
 	Description  string          `json:"description,omitempty"`
@@ -201,8 +206,7 @@ type voiceObject struct {
 	Context      string          `json:"context,omitempty"`
 	Prompted     *promptedVoice  `json:"prompted,omitempty"`
 	SampleAudio  *voiceAudioData `json:"sample_audio,omitempty"`
-	BaseVoice    string          `json:"base_voice,omitempty"`
-	CreateTime   string          `json:"create_time,omitempty"`
+	Key          string          `json:"key,omitempty"`
 }
 
 // promptedVoice 是 Voice Design 与 Voice Remix 的自然语言描述与可选基础声音
@@ -223,11 +227,12 @@ func customVoiceObject(voice storedVoice, sample []byte) voiceObject {
 		ID: voice.ID, Type: cmp.Or(voice.Type, "prompted"), DisplayName: voice.DisplayName, Description: voice.Description,
 		Model: "models/" + voice.Model, LanguageCode: voice.LanguageCode, RegionCode: voice.RegionCode,
 		Accent: voice.Accent, Gender: voice.Gender, Pitch: voice.Pitch, Persona: voice.Persona, Context: voice.Context,
-		Prompted: &promptedVoice{Input: voice.Input, BaseVoice: voice.RemixBase}, BaseVoice: voice.BaseVoice,
-		CreateTime: voice.CreateTime.UTC().Format(time.RFC3339),
 	}
-	if len(sample) > 0 {
-		object.SampleAudio = &voiceAudioData{Data: sample, MIMEType: "audio/wav"}
+	if object.Type == "prompted" {
+		object.Prompted = &promptedVoice{Input: voice.Input, BaseVoice: voice.RemixBase}
+		if len(sample) > 0 {
+			object.SampleAudio = &voiceAudioData{Data: sample, MIMEType: "audio/wav"}
+		}
 	}
 	return object
 }
@@ -372,14 +377,15 @@ func (s *server) handleVoiceCreate(w http.ResponseWriter, r *http.Request) {
 		writeGeminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", fmt.Sprintf("Invalid JSON payload: %v", err))
 		return
 	}
-	if request.Store != nil && !*request.Store {
-		writeGeminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "store must be true.")
-		return
-	}
+	store := request.Store != nil && *request.Store
 	switch strings.ToLower(strings.TrimSpace(request.Voice.Type)) {
 	case "prompted":
+		if !store {
+			writeGeminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", `store must be true when voice.type is "prompted".`)
+			return
+		}
 	case "replicated":
-		s.createReplicatedVoice(w, r, request.Voice.voiceMetadata, request.Voice.Replicated)
+		s.createReplicatedVoice(w, r, request.Voice.voiceMetadata, request.Voice.Replicated, store)
 		return
 	default:
 		writeGeminiError(w, http.StatusBadRequest, "INVALID_ARGUMENT", `voice.type must be "prompted" or "replicated".`)

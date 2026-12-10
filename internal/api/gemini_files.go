@@ -737,3 +737,13 @@ func writeGeminiFileError(w http.ResponseWriter, r *http.Request, err error) {
 func writeGeminiFileNotFound(w http.ResponseWriter, name string) {
 	writeGeminiError(w, http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("file %q was not found", strings.TrimPrefix(name, "files/")))
 }
+
+// handleGeneratedFileList 返回空的 ListGeneratedFilesResponse：生成媒体都随响应内联返回，服务不创建 GeneratedFile
+func handleGeneratedFileList(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// handleGeneratedFileGet 对任何 GeneratedFile 返回 404 NOT_FOUND
+func handleGeneratedFileGet(w http.ResponseWriter, r *http.Request) {
+	writeGeminiError(w, http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("generated file %q was not found", r.PathValue("file")))
+}

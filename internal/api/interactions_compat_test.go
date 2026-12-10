@@ -114,16 +114,14 @@ func TestInteractionTranscriptionConfigMode(t *testing.T) {
 func TestInteractionTranscriptionConfigInvalidArgument(t *testing.T) {
 	handler := newInteractionCompatHandler(&mockInteractionService{})
 	for name, config := range map[string]string{
-		"missing type":                `{"mode":{}}`,
-		"unknown object type":         `{"mode":{"type":"other"}}`,
-		"unknown string mode":         `{"mode":"other"}`,
-		"smart with diarization":      `{"mode":{"type":"smart","diarization_mode":"speaker"}}`,
-		"smart with timestamps":       `{"mode":{"type":"smart","timestamp_granularities":[]}}`,
-		"smart with legacy option":    `{"mode":"smart","timestamp_granularities":["word"]}`,
-		"verbatim with source text":   `{"mode":{"type":"verbatim","source_text":"edit me"}}`,
-		"unsupported voice editing":   `{"mode":{"type":"smart","source_text":"edit me"}}`,
-		"vocabulary with timestamps":  `{"custom_vocabulary":["Gemini"],"mode":{"type":"verbatim","timestamp_granularities":["word"]}}`,
-		"vocabulary with diarization": `{"custom_vocabulary":["Gemini"],"diarization_mode":"speaker"}`,
+		"missing type":              `{"mode":{}}`,
+		"unknown object type":       `{"mode":{"type":"other"}}`,
+		"unknown string mode":       `{"mode":"other"}`,
+		"smart with diarization":    `{"mode":{"type":"smart","diarization_mode":"speaker"}}`,
+		"smart with timestamps":     `{"mode":{"type":"smart","timestamp_granularities":["word"]}}`,
+		"smart with legacy option":  `{"mode":"smart","timestamp_granularities":["word"]}`,
+		"verbatim with source text": `{"mode":{"type":"verbatim","source_text":"edit me"}}`,
+		"unsupported voice editing": `{"mode":{"type":"smart","source_text":"edit me"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := `{"model":"gemini-3.5-transcribe","input":"hi","stream":true,"generation_config":{"transcription_config":` + config + `}}`
@@ -379,12 +377,12 @@ func TestInteractionStreamDoneSentinel(t *testing.T) {
 		statusRec := httptest.NewRecorder()
 		handler.ServeHTTP(statusRec, statusReq)
 		var status struct {
-			Status string            `json:"status"`
-			Error  map[string]string `json:"error"`
+			Status string              `json:"status"`
+			Errors []map[string]string `json:"errors"`
 		}
 		if err := json.Unmarshal(statusRec.Body.Bytes(), &status); err != nil ||
-			statusRec.Code != http.StatusOK || status.Status != "failed" ||
-			status.Error["code"] != "INTERNAL" || status.Error["message"] != "pre-stream failure" {
+			statusRec.Code != http.StatusOK || status.Status != "failed" || len(status.Errors) != 1 ||
+			status.Errors[0]["code"] != "INTERNAL" || status.Errors[0]["message"] != "pre-stream failure" {
 			t.Fatalf("failed interaction status=%d err=%v body=%s", statusRec.Code, err, statusRec.Body.String())
 		}
 
@@ -561,5 +559,63 @@ func TestInteractionWordInfosSpeakerOnly(t *testing.T) {
 		if !bytes.Equal(got, expected) {
 			t.Fatalf("annotation[%d] = %s, want %s", i, got, expected)
 		}
+	}
+}
+
+// TestInteractionTranscriptSegmentsSpaced 验证相邻转录片段之间补空格，中日文片段之间不补，说话人注释不含补入的空格
+func TestInteractionTranscriptSegmentsSpaced(t *testing.T) {
+	segments := []struct{ text, speaker string }{{"I packed pears.", "spk:0"}, {"I brought six.", "spk:1"}, {"你好。", "spk:0"}, {"再见。", "spk:1"}}
+	svc := &mockInteractionService{
+		generate: func(context.Context, aistudio.GenerateRequest) (<-chan aistudio.Event, error) {
+			ch := make(chan aistudio.Event, len(segments)+1)
+			for _, segment := range segments {
+				ch <- aistudio.Event{Kind: aistudio.EventText, Part: aistudio.Part{
+					Text: segment.text, Transcript: &aistudio.TranscriptMetadata{Text: segment.text, Speaker: segment.speaker},
+				}}
+			}
+			ch <- aistudio.Event{Kind: aistudio.EventFinish, FinishReason: "STOP"}
+			close(ch)
+			return ch, nil
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(`{"model":"gemini-3.5-transcribe","input":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	newInteractionCompatHandler(svc).ServeHTTP(rec, req)
+	var response struct {
+		Steps []struct {
+			Content []struct {
+				Text        string `json:"text"`
+				Annotations []struct {
+					Text  string `json:"text"`
+					Start int    `json:"start_index"`
+					End   int    `json:"end_index"`
+				} `json:"annotations"`
+			} `json:"content"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); rec.Code != http.StatusOK || err != nil || len(response.Steps) != 1 || len(response.Steps[0].Content) != 1 {
+		t.Fatalf("status=%d err=%v body=%s", rec.Code, err, rec.Body.String())
+	}
+	content := response.Steps[0].Content[0]
+	if content.Text != "I packed pears. I brought six.你好。再见。" {
+		t.Fatalf("text=%q", content.Text)
+	}
+	for _, annotation := range content.Annotations {
+		if content.Text[annotation.Start:annotation.End] != annotation.Text || strings.TrimSpace(annotation.Text) != annotation.Text {
+			t.Fatalf("annotation %+v does not match text %q", annotation, content.Text)
+		}
+	}
+}
+
+// TestVoiceKeyRoundTrip 验证复刻密钥可还原预置音色与描述，其他 voicekey_ 原样交给上游
+func TestVoiceKeyRoundTrip(t *testing.T) {
+	key := encodeVoiceKey(voiceKey{Voice: "Kore", Input: "A warm narrator."})
+	decoded, ok := decodeVoiceKey(key)
+	if !ok || decoded.Voice != "Kore" || decoded.Input != "A warm narrator." {
+		t.Fatalf("decodeVoiceKey(%q) = %+v, %v", key, decoded, ok)
+	}
+	if _, ok := decodeVoiceKey("voicekey_upstream-issued-key"); ok {
+		t.Fatal("foreign voice key decoded as a local key")
 	}
 }

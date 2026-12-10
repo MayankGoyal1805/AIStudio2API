@@ -158,6 +158,8 @@ func NewHandler(service aistudio.Service, config Config) http.Handler {
 	public.HandleFunc("GET /v1beta/files/{file}", s.handleGeminiFileGet)
 	public.HandleFunc("GET /v1beta/files/{uri...}", s.handleGeminiFileURIGet)
 	public.HandleFunc("DELETE /v1beta/files/{file}", s.handleGeminiFileDelete)
+	public.HandleFunc("GET /v1beta/generatedFiles", handleGeneratedFileList)
+	public.HandleFunc("GET /v1beta/generatedFiles/{file}", handleGeneratedFileGet)
 	public.HandleFunc("POST /v1beta/cachedContents", s.handleGeminiCacheCreate)
 	public.HandleFunc("GET /v1beta/cachedContents", s.handleGeminiCacheList)
 	public.HandleFunc("GET /v1beta/cachedContents/{cache}", s.handleGeminiCacheGet)

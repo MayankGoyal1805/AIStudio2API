@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Mag1cFall/AIStudio2API/internal/aistudio"
 )
@@ -140,15 +141,17 @@ func interactionWordInfos(transcript *aistudio.TranscriptMetadata, text string, 
 		return nil
 	}
 	if len(transcript.Words) == 0 {
-		if transcript.Speaker == "" || text == "" {
+		trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
+		if transcript.Speaker == "" || trimmed == "" {
 			return nil
 		}
+		start := offset + len(text) - len(trimmed)
 		return []map[string]any{{
 			"type":        "word_info",
-			"text":        text,
+			"text":        trimmed,
 			"speaker":     transcript.Speaker,
-			"start_index": offset,
-			"end_index":   offset + len(text),
+			"start_index": start,
+			"end_index":   start + len(trimmed),
 		}}
 	}
 	annotations := make([]map[string]any, 0, len(transcript.Words))

@@ -3038,19 +3038,19 @@ delta 联合类型为 `text_delta{text}`、`citations_delta{citation}`、`thinki
 
 | 操作 | 行为 |
 | --- | --- |
-| 创建 | `voice.type` 为 `prompted` 或 `replicated`；prompted 的 `prompted.input` 必填，`store` 省略或为 `true`，`prompted.base_voice`（也接受写在 `voice.base_voice`）指定 Remix 的基础预置音色名或已保存的自定义声音 ID，省略时按描述挑选音色；可选元数据（`display_name`、`description`、`language_code`、`region_code`、`accent`、`gender`、`pitch`、`persona`、`context`）一并保存并返回 |
+| 创建 | `voice.type` 为 `prompted` 或 `replicated`；prompted 的 `prompted.input` 必填且 `store` 必须为 `true`（省略时与官网相同按 `false` 处理，返回 400 `INVALID_ARGUMENT`）；replicated 的 `store` 为 `true` 时保存，省略或为 `false` 时不保存并返回客户端复刻密钥 `key`；`prompted.base_voice`（也接受写在 `voice.base_voice`）指定 Remix 的基础预置音色名或已保存的自定义声音 ID，省略时按描述挑选音色；可选元数据（`display_name`、`description`、`language_code`、`region_code`、`accent`、`gender`、`pitch`、`persona`、`context`）一并保存并返回 |
 | 挑选音色 | `gemini-flash-lite-latest` 从 Voice Design 模型的目录音色中排出最贴近描述的 3 个互不相同的音色，同一模型与描述的创建依次取下一个，排名保留到服务重启 |
 | 试听 | 以描述为 SpeechMetadata style，在该音色上朗读文本模型按人设写的一句台词，`sample_audio` 为 24 kHz WAV |
 | 保存 | `runtime/voices/<id>.json` 与 `<id>.wav`，ID 为 `voice_` 加 16 位十六进制 |
 | 列出 | 自定义声音（最新的在前）后接 Voice Design 模型的目录音色（生成服务未启动时只有自定义声音），按 `language_code`、`region_code`、`accent`、`gender`、`pitch`、`persona`、`context`、`type` 与 `search` 筛选，`page_size` 默认 50、最多 1000 |
-| 读取与删除 | `GET` 返回带 `sample_audio` 的声音，声音不存在时返回 404 `NOT_FOUND` |
-| 复刻 | `gemini-flash-lite-latest` 听取样本录音，选出最接近的预置音色并写出英文描述，之后与 prompted 声音相同，`type` 为 `replicated` |
+| 读取与删除 | `GET` 返回声音，prompted 声音带 `sample_audio`，声音不存在时返回 404 `NOT_FOUND` |
+| 复刻 | `gemini-flash-lite-latest` 听取样本录音，选出最接近的预置音色并写出英文描述，生成时与 prompted 声音相同，`type` 为 `replicated`；不生成试听，响应不带 `prompted` 与 `sample_audio`；不保存时返回 `{type,model,key}`，`key` 为 `voicekey_` 加 Base64URL 编码的预置音色与描述 |
 | 改写描述 | `POST /v1beta/voices:improvePrompt`，请求 `{"input":"<描述>"}`，响应 `{"input":"<改写后的描述>"}`，文本模型没有返回正文时原样返回描述 |
 
-- 复刻请求的 `replicated.source_audio` 与 `replicated.consent_audio` 必填（`data` 为 Base64，`mime_type` 如 `audio/wav`），确认录音只检查存在；试听台词为 `Hi there! I am your newly replicated voice ready for text-to-speech.`
+- 复刻请求的 `replicated.source_audio` 与 `replicated.consent_audio` 必填（`data` 为 Base64，`mime_type` 如 `audio/wav`），确认录音只检查存在
 - Voice Design 模型为请求的 `voice.model`，省略时为目录中第一个带 `speech_metadata` 与 `speech_route` 能力的模型
-- 自定义声音的 `base_voice` 是生成时使用的预置音色；Remix 请求在 `prompted.base_voice` 指定基础声音并在响应中保留，基础是自定义声音时沿用它的预置音色，新描述写在它的风格之后
-- Gemini `voiceConfig.voice` 或 `prebuiltVoiceConfig.voiceName`、OpenAI Speech `voice` 与 Interactions `speech_config` 的 `voice` 引用自定义声音（可带 `voices/` 前缀）时，请求改写为它的预置音色，描述写在对应台词的 style 之前；多说话人请求只改写 speaker 与该说话人相同的台词；未保存的 `voice_...` 与 `voicekey_...` 写入 VoiceConfig field 5 发给上游
+- 自定义声音生成时使用的预置音色只保存在服务端，不在响应中返回；Remix 请求在 `prompted.base_voice` 指定基础声音并在响应中保留，基础是自定义声音时沿用它的预置音色，新描述写在它的风格之后
+- Gemini `voiceConfig.voice` 或 `prebuiltVoiceConfig.voiceName`、OpenAI Speech `voice` 与 Interactions `speech_config` 的 `voice` 引用自定义声音（可带 `voices/` 前缀）时，请求改写为它的预置音色，描述写在对应台词的 style 之前；多说话人请求只改写 speaker 与该说话人相同的台词；本服务签发的 `voicekey_...` 同样改写，其他未保存的 `voice_...` 与 `voicekey_...` 写入 VoiceConfig field 5 发给上游
 
 ### Gemini Interactions
 
@@ -3098,13 +3098,15 @@ delta 联合类型为 `text_delta{text}`、`citations_delta{citation}`、`thinki
 - `system_input` 步骤的 `content`（文本内容块）按对话中途的系统消息写成 `<system-reminder>` 并入相邻的 user 轮；`removed_tools` 与 `added_tools` 在同一步骤内先撤下再加入，函数工具按名称、其余工具按类型匹配，加入已有的工具时替换原声明，对本次请求与 `previous_interaction_id` 续接链上之后的各轮持续有效
 - `generation_config.image_config.task` 为 `upscale` 时放大输入的图片：`input` 只含图片，目标分辨率取 `response_format` 或 `image_config` 的 `image_size`（`2K`、`4K`、`8K`，省略时为模型的默认分辨率），与官方 Interactions 的 Direct upsampling 同形
 - `response_format` 中的图片比例、尺寸与背景优先于 `generation_config.image_config`；带 `response_format` 时不使用 `response_mime_type`；`response_modalities` 中的其他取值返回 `400 INVALID_ARGUMENT`
-- `speech_config` 的 `language` 不发送上游，多说话人 `mode` 为 `verbatim` 或 `conversational`；`speech_metadata` 保留说话人与风格
+- `speech_config` 也接受官方 OpenAPI 的新名称 `structured_speech_config`，两者同时给出时取 `speech_config`；`speech_config` 的 `language` 不发送上游，多说话人 `mode` 为 `verbatim` 或 `conversational`；`speech_metadata` 保留说话人与风格
 - `google_search.search_types` 取 `web_search`、`enterprise_web_search`、`image_search`，省略时为 web search；`google_maps` 的坐标写入检索位置；`computer_use.environment` 省略时为 `browser`；`mcp_server` 与 `file_search` 存在时响应带服务端工具步骤；`retrieval` 不发送上游；`tool_choice:"any"` 要求调用函数，`allowed_tools.tools` 限定可调用的函数
 - `transcription_config.mode` 支持 `"verbatim"`、`"smart"`、`{type:"verbatim",diarization_mode?,timestamp_granularities?}` 和 `{type:"smart"}`。在 verbatim 模式下，`diarization_mode:"speaker"` 输出说话人，`timestamp_granularities:["word"]` 输出逐词时间。为兼容旧客户端，省略嵌套字段时回退到已弃用的顶层字段；显式设置 `timestamp_granularities:[]` 会关闭逐词时间。缺少或未知的对象 `type` 返回 `400 INVALID_ARGUMENT`。
-- smart 模式与 `diarization_mode`、`timestamp_granularities` 互斥，AI Studio 后端目前只支持无预置 `source_text` 的 smart 转录。`custom_vocabulary` 与说话人区分和逐词时间戳互斥。
+- smart 模式不能同时启用说话人区分或逐词时间，AI Studio 后端目前只支持无预置 `source_text` 的 smart 转录。
+- 相邻转录片段合并时以一个空格分隔，片段边界是中日文字或全角标点时不加空格；说话人注释不含补入的空格。
 - 转录文本的 `model_output` 内容带 `annotations`。只有说话人信息时，每段输出一条 `word_info`，包含 `speaker`、`text`、UTF-8 字节位置 `start_index` 和不含结束字节的 `end_index`，省略 `start_offset` 和 `end_offset`。
 - `service_tier`、`labels` 与 Gemini GenerateContent 的 `serviceTier`、`labels` 相同；`cached_content` 引用显式缓存，缓存不存在或已过期时返回 `404 NOT_FOUND`
 - MCP 调用输出为 `{type:"mcp_server_tool_call",id,name,server_name,arguments}`，结果为 `{type:"mcp_server_tool_result",call_id,result}`，`result` 为 MCP 内容项数组 `[{type:"text",text}|{type:"image"|"audio",data,mime_type}]`
+- 服务不返回 `requires_continuation` 状态，请求带非空 `continuation_token` 时返回 `400 INVALID_ARGUMENT`
 - interaction 默认保存；`previous_interaction_id` 重建前序内容，指向同一 agent 的后台任务时改为以上游 interaction 续接（见[后台 Interaction 任务](#后台-interaction-任务)），`store:false` 仅返回本次响应，不能检索或续接；interaction 与 Responses 响应共用最多 256 个保存节点，超出时淘汰最早的节点，服务重启后保留
 
 音频 `mime_type` 为 `audio/wav`、`audio/l16`、`audio/mp3`、`audio/ogg_opus`、`audio/alaw` 或 `audio/mulaw`，非流式默认 `audio/wav`，流式默认 `audio/l16`。输出内容的 `mime_type` 依次为 `audio/wav`、`audio/l16`、`audio/mp3`、`audio/ogg`、`audio/alaw`、`audio/mulaw`，`sample_rate` 与 `channels` 为实际值。
@@ -3152,7 +3154,7 @@ SSE 使用相同的事件名与 JSON `event_type`：`interaction.created` → `s
 
 `GET /v1beta/interactions/{id}` 返回创建时的完整 interaction：
 
-- 后台交互因生成错误进入 `failed` 时，包含 `error:{code,message}`，与流式 `error` 事件一致
+- 后台交互因生成错误进入 `failed` 时，包含 `errors:[{code,message}]`，取值与流式 `error` 事件的 `error` 相同
 - `include_input=true` 时 `steps` 先列出请求输入，字符串与连续的内容块合并为 `user_input` 步骤
 - `stream=true` 时，`background:true` 创建的 interaction 从其事件记录输出：生成进行中时跟随到 `interaction.completed` 或 `error`，结束后输出完整记录；取消时完成事件的状态为 `cancelled`，随后发送 `[DONE]`；其他 interaction 按创建流的事件格式重放保存的内容
 - 两种输出的每个事件都带递增的 `event_id`，查询参数 `last_event_id` 从其后的事件继续，不是正整数时返回 `400 INVALID_ARGUMENT`
@@ -3556,6 +3558,7 @@ File 为 `{name:"files/<id>",displayName,mimeType,sizeBytes,createTime,updateTim
 
 - `expirationTime` 为 `createTime` 之后 48 小时，到期的文件由到期资源回收删除
 - `uri` 为 `https://generativelanguage.googleapis.com/v1beta/files/<id>`，可直接用作 `fileData.fileUri` 与 Interactions 媒体内容的 `uri`
+- `GET /v1beta/generatedFiles` 返回 `{}`，`GET /v1beta/generatedFiles/{id}` 返回 404 `NOT_FOUND`：生成的媒体都随响应内联返回，服务不创建 GeneratedFile
 - `sha256Hash` 为上传时计算的文件内容 SHA-256 的 Base64
 - MP4 与 QuickTime 视频带 `videoMetadata:{videoDuration}`，例如 `"4s"`
 
